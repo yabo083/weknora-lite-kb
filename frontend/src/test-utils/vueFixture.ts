@@ -43,6 +43,7 @@ export function fixture(
     return exports
   }
   const dataChange = evaluate(readFileSync(new URL('../utils/assistantDataChange.ts', import.meta.url), 'utf8'), { vue })
+  const folderTreeWidth = evaluate(readFileSync(new URL('../utils/folderTreeWidth.ts', import.meta.url), 'utf8'), {})
   const renderer = vue.createRenderer<object, object>({
     createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
     insert() {}, remove() {}, setElementText() {}, setText() {}, patchProp() {},
@@ -64,7 +65,7 @@ export function fixture(
       .replace('return __returned__', '__expose(__returned__); return __returned__')
     const require = createRequire(file)
     const compiled = evaluate(script, {
-      vue, '@/utils/assistantDataChange': dataChange, ...dependencies,
+      vue, '@/utils/assistantDataChange': dataChange, '@/utils/folderTreeWidth': folderTreeWidth, ...dependencies,
     }, name => {
       if (name.endsWith('.vue')) return { default: {} }
       if (name.startsWith('.')) return require(name)
