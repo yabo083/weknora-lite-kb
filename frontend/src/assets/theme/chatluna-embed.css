@@ -1,0 +1,211 @@
+/*
+ * ChatLuna WebUI 嵌入皮肤。
+ *
+ * 只在 iframe 嵌入模式生效：embedMode.ts 在 ?embed=chatluna 时给
+ * <html> 打上 data-embed="chatluna"，普通站内访问不受影响。
+ *
+ * 颜色来源分两层：
+ *   1. --cl-host-* 由 useChatlunaEmbed 从父页 ChatLuna 主题令牌同步过来，
+ *      允许空值回流；每个 var() 都带内置石板色回落值，父页不发送时也能正常显示。
+ *   2. --td-* 是本页面对 TDesign 的语义映射，保持 TDesign 组件与 ChatLuna
+ *      外观一致（品牌色、背景、文本、描边、状态色、圆角、控件尺寸）。
+ * 选择器用 :root:root[data-embed] 提权：theme.css 的全局令牌是 :root:root，
+ * 这里必须压过它，否则品牌色/背景仍会回落到主题默认值。
+ */
+
+/* 浅色：ChatLuna 默认主题（primary #45465e） */
+:root:root[data-embed="chatluna"] {
+  color-scheme: light;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --td-font-family: var(--font-sans);
+  --td-font-family-medium: var(--font-sans);
+  --td-font-family-mono: var(--font-mono);
+
+  /* 控件尺寸：ChatLuna 的 --control-height ~30px、字号 13px */
+  --cl-control-height: 30px;
+  --cl-control-height-lg: 32px;
+  --cl-control-text: 13px;
+  --cl-scrollbar-thumb-radius: 9999px;
+
+  /* 品牌四态 + focus + light */
+  --td-brand-color: var(--cl-host-primary, #45465e);
+  --td-brand-color-hover: color-mix(in srgb, var(--cl-host-primary, #45465e) 88%, #fff);
+  --td-brand-color-active: color-mix(in srgb, var(--cl-host-primary, #45465e) 88%, #000);
+  --td-brand-color-disabled: color-mix(
+    in srgb,
+    var(--cl-host-primary, #45465e) 45%,
+    var(--cl-host-background, #fff)
+  );
+  --td-brand-color-focus: color-mix(in srgb, var(--cl-host-primary, #45465e) 20%, transparent);
+  --td-brand-color-light: color-mix(
+    in srgb,
+    var(--cl-host-primary, #45465e) 10%,
+    var(--cl-host-background, #fff)
+  );
+
+  /* 背景 */
+  --td-bg-color-page: var(--cl-host-background, #fff);
+  --td-bg-color-container: var(--cl-host-card, #fff);
+  --td-bg-color-sidebar: color-mix(
+    in srgb,
+    var(--cl-host-foreground, #0d0d0d) 3%,
+    var(--cl-host-background, #fff)
+  );
+  --td-bg-color-secondarycontainer: var(--cl-host-muted, #f3f3f3);
+
+  /* 文本 */
+  --td-text-color-primary: var(--cl-host-foreground, #0d0d0d);
+  --td-text-color-secondary: var(--cl-host-muted-foreground, #5d5d5d);
+  --td-text-color-placeholder: color-mix(
+    in srgb,
+    var(--cl-host-muted-foreground, #5d5d5d) 70%,
+    var(--cl-host-background, #fff)
+  );
+  --td-text-color-anti: var(--cl-host-primary-foreground, #fff);
+
+  /* 描边 */
+  --td-component-stroke: var(--cl-host-border, color-mix(in srgb, var(--cl-host-foreground, #0d0d0d) 7.5%, transparent));
+  --td-component-border: var(--cl-host-input, color-mix(in srgb, var(--cl-host-foreground, #0d0d0d) 12%, transparent));
+
+  /* 状态色 */
+  --td-success-color: var(--cl-host-status-success, #2f7d4f);
+  --td-warning-color: var(--cl-host-status-warning, #a46414);
+  --td-error-color: var(--cl-host-destructive, #d4342c);
+
+  /* 圆角：small 4 / default 6 / medium 8 / large 12 / extraLarge 16 */
+  --td-radius-small: 4px;
+  --td-radius-default: 6px;
+  --td-radius-medium: var(--cl-host-radius, 8px);
+  --td-radius-large: 12px;
+  --td-radius-extraLarge: 16px;
+}
+
+/* 暗色：ChatLuna dark 主题（primary #9aa7b1，按钮前景 #2c2f3b） */
+:root:root[data-embed="chatluna"][theme-mode="dark"] {
+  color-scheme: dark;
+
+  --td-brand-color: var(--cl-host-primary, #9aa7b1);
+  --td-brand-color-hover: color-mix(in srgb, var(--cl-host-primary, #9aa7b1) 90%, #fff);
+  --td-brand-color-active: color-mix(in srgb, var(--cl-host-primary, #9aa7b1) 85%, #000);
+  --td-brand-color-disabled: color-mix(
+    in srgb,
+    var(--cl-host-primary, #9aa7b1) 40%,
+    var(--cl-host-background, #0f0f0f)
+  );
+  --td-brand-color-focus: color-mix(in srgb, var(--cl-host-primary, #9aa7b1) 28%, transparent);
+  --td-brand-color-light: color-mix(
+    in srgb,
+    var(--cl-host-primary, #9aa7b1) 14%,
+    var(--cl-host-background, #0f0f0f)
+  );
+
+  --td-bg-color-page: var(--cl-host-background, #0f0f0f);
+  --td-bg-color-container: var(--cl-host-card, #171717);
+  --td-bg-color-sidebar: color-mix(
+    in srgb,
+    var(--cl-host-foreground, #ececec) 3%,
+    var(--cl-host-background, #0f0f0f)
+  );
+  --td-bg-color-secondarycontainer: var(--cl-host-muted, #212121);
+
+  --td-text-color-primary: var(--cl-host-foreground, #ececec);
+  --td-text-color-secondary: var(--cl-host-muted-foreground, #a3a3a3);
+  --td-text-color-placeholder: color-mix(
+    in srgb,
+    var(--cl-host-muted-foreground, #a3a3a3) 70%,
+    var(--cl-host-background, #0f0f0f)
+  );
+  --td-text-color-anti: var(--cl-host-primary-foreground, #2c2f3b);
+
+  --td-component-stroke: var(--cl-host-border, rgb(255 255 255 / 0.085));
+  --td-component-border: var(--cl-host-input, rgb(255 255 255 / 0.14));
+
+  --td-success-color: var(--cl-host-status-success, #6ecf96);
+  --td-warning-color: var(--cl-host-status-warning, #efb85c);
+  --td-error-color: var(--cl-host-destructive, #ff6f66);
+}
+
+/* 控件字号与高度：只落在嵌入作用域内的 TDesign 控件上 */
+:root:root[data-embed="chatluna"] .t-button,
+:root:root[data-embed="chatluna"] .t-input,
+:root:root[data-embed="chatluna"] .t-select,
+:root:root[data-embed="chatluna"] .t-textarea__inner {
+  font-size: var(--cl-control-text);
+}
+
+:root:root[data-embed="chatluna"] .t-button:not(.t-size-s):not(.t-size-l),
+:root:root[data-embed="chatluna"] .t-input {
+  min-height: var(--cl-control-height);
+}
+
+:root:root[data-embed="chatluna"] .t-input {
+  height: var(--cl-control-height);
+}
+
+:root:root[data-embed="chatluna"] .t-textarea__inner {
+  min-height: var(--cl-control-height-lg);
+}
+
+/* 焦点环：ChatLuna 的 --ring，未同步时落到石板色 #6b798e */
+:root:root[data-embed="chatluna"] .t-input:focus-within,
+:root:root[data-embed="chatluna"] .t-textarea__inner:focus {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cl-host-ring, #6b798e) 40%, transparent);
+}
+
+/* 细滚动条：与 ChatLuna WebUI 一致，滑块跟随 muted-foreground */
+:root:root[data-embed="chatluna"],
+:root:root[data-embed="chatluna"] * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(
+      in srgb,
+      var(--cl-host-muted-foreground, #5d5d5d) 35%,
+      transparent
+    )
+    transparent;
+}
+
+:root:root[data-embed="chatluna"] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:root:root[data-embed="chatluna"] ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:root:root[data-embed="chatluna"] ::-webkit-scrollbar-thumb {
+  border-radius: var(--cl-scrollbar-thumb-radius);
+  background-color: color-mix(
+    in srgb,
+    var(--cl-host-muted-foreground, #5d5d5d) 35%,
+    transparent
+  );
+}
+
+:root:root[data-embed="chatluna"][theme-mode="dark"] ::-webkit-scrollbar-thumb {
+  background-color: color-mix(
+    in srgb,
+    var(--cl-host-muted-foreground, #a3a3a3) 35%,
+    transparent
+  );
+}
+
+:root:root[data-embed="chatluna"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Keep the knowledge-base section heading inside the iframe; only its
+   duplicated subtitle is redundant once the ChatLuna page shell provides the
+   page title and tabs. */
+:root:root[data-embed="chatluna"] .kb-list-content .header-subtitle {
+  display: none;
+}
+
+:root:root[data-embed="chatluna"] .kb-list-content .title-row {
+  justify-content: space-between;
+  width: 100%;
+}
