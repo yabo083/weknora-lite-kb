@@ -266,6 +266,22 @@ import {
   normalizeSettingsSection as normalizeSettingsSectionFromQuery,
   settingsQueryUnchanged,
 } from '@/config/settingsRoute'
+import { isChatlunaEmbed } from '@/utils/embedMode'
+
+// 知识库专用构建（VITE_KB_ONLY）或 ChatLuna 嵌入会话里，设置只暴露与
+// 知识库相关的分区，避免把聊天/平台管理入口带进父应用。
+const KB_ONLY = import.meta.env.VITE_KB_ONLY === '1'
+const kbOnlyMode = (): boolean => KB_ONLY || isChatlunaEmbed()
+
+const KB_ONLY_SECTION_KEYS = ['models', 'defaults', 'parser', 'system'] as const
+
+// KB_ONLY 下任何不可用的分区都收敛到模型管理，而不是通用设置。
+const defaultSettingsSection = (): string => (kbOnlyMode() ? 'models' : 'general')
+
+function clampKbOnlySection(section: string): string {
+  if (!kbOnlyMode()) return section
+  return (KB_ONLY_SECTION_KEYS as readonly string[]).includes(section) ? section : 'models'
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -283,7 +299,7 @@ function envNavLabel(): string {
   return t('envVarSettings.title')
 }
 
-const currentSection = ref<string>('general')
+const currentSection = ref<string>(clampKbOnlySection('general'))
 const currentSubSection = ref<string>('')
 const expandedMenus = ref<string[]>([])
 
@@ -319,10 +335,13 @@ type NavGroup = {
 const SYSTEM_ADMIN_SECTIONS = SYSTEM_ADMIN_SETTINGS_SECTIONS
 
 const normalizeSettingsSection = (section: string) => {
-  return normalizeSettingsSectionFromQuery(section, route.query.tab as string | undefined)
+  return clampKbOnlySection(
+    normalizeSettingsSectionFromQuery(section, route.query.tab as string | undefined),
+  )
 }
 
 const syncSettingsRoute = (sectionKey: string) => {
+  sectionKey = clampKbOnlySection(sectionKey)
   if (route.path !== '/platform/settings') return
   const query = buildSettingsRouteQuery(sectionKey, route.query)
   if (settingsQueryUnchanged(route.query, query)) return
@@ -405,10 +424,20 @@ const navItems = computed(() => {
   if (!authStore.currentTenantRole && !authStore.canAccessAllTenants) {
     return [] as NavItem[]
   }
+  if (kbOnlyMode()) {
+    return KB_ONLY_SECTION_KEYS
+      .map((key) => all.find((item) => item.key === key))
+      .filter((item): item is NavItem => Boolean(item))
+      .filter((item) => canSeeSection(item.key) && isSectionSupported(item.key))
+  }
   return all.filter((it) => canSeeSection(it.key) && isSectionSupported(it.key))
 })
 
 const navGroups = computed<NavGroup[]>(() => {
+  if (kbOnlyMode()) {
+    if (navItems.value.length === 0) return []
+    return [{ key: 'kb_only', label: t('general.settings'), items: navItems.value }]
+  }
   const itemMap = new Map(navItems.value.map((item) => [item.key, item]))
   const pickItems = (keys: string[]) => keys.map((key) => itemMap.get(key)).filter(Boolean) as NavItem[]
   // 分组：账户 → 空间 → 模型 → 发布集成 → 数据与扩展 → 系统管理 → 平台
@@ -548,7 +577,7 @@ watch(() => uiStore.settingsInitialSection, (section) => {
     if (redirectToToolbox(normalizedSection, uiStore.settingsInitialSubSection)) return
     if (deploymentCapabilities.loaded && !isSectionSupported(normalizedSection)) {
       MessagePlugin.warning(t('settings.capabilityUnavailable'))
-      currentSection.value = navItems.value[0]?.key || 'general'
+      currentSection.value = navItems.value[0]?.key || defaultSettingsSection()
       currentSubSection.value = ''
       return
     }
@@ -579,16 +608,13 @@ watch(
   ([isVisible, path, section, capabilitiesLoaded]) => {
     if (!isVisible || path !== '/platform/settings') return
     if (typeof section !== 'string') {
-      syncSettingsRoute(currentSection.value || 'general')
+      syncSettingsRoute(currentSection.value || defaultSettingsSection())
       return
     }
-    const normalizedSection = normalizeSettingsSectionFromQuery(
-      section,
-      typeof route.query.tab === 'string' ? route.query.tab : undefined,
-    )
+    const normalizedSection = normalizeSettingsSection(section)
     if (capabilitiesLoaded && !isSectionSupported(normalizedSection)) {
       MessagePlugin.warning(t('settings.capabilityUnavailable'))
-      const fallback = navItems.value[0]?.key || 'general'
+      const fallback = navItems.value[0]?.key || defaultSettingsSection()
       currentSection.value = fallback
       currentSubSection.value = ''
       syncSettingsRoute(fallback)
@@ -605,7 +631,7 @@ watch(
 // 如果 currentSection 落到了不再显示的 key 上，就回退到第一个可见项。
 watch(navItems, (items) => {
   if (!items.some((item) => item.key === currentSection.value)) {
-    const fallback = items[0]?.key || 'general'
+    const fallback = items[0]?.key || defaultSettingsSection()
     currentSection.value = fallback
     currentSubSection.value = ''
     syncSettingsRoute(fallback)
@@ -626,7 +652,7 @@ const handleSettingsNav = (e: CustomEvent) => {
     if (redirectToToolbox(normalizedSection, subsection)) return
     if (deploymentCapabilities.loaded && !isSectionSupported(normalizedSection)) {
       MessagePlugin.warning(t('settings.capabilityUnavailable'))
-      currentSection.value = navItems.value[0]?.key || 'general'
+      currentSection.value = navItems.value[0]?.key || defaultSettingsSection()
       currentSubSection.value = ''
       return
     }

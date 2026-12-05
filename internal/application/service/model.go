@@ -99,6 +99,7 @@ func (s *modelService) resolveWeKnoraCloudCredentials(ctx context.Context, param
 // For local models, it initiates an asynchronous download process
 // Remote models are immediately set to active status
 func (s *modelService) CreateModel(ctx context.Context, model *types.Model) error {
+	model.Type = types.NormalizeModelType(model.Type)
 	logger.Infof(ctx, "Creating model: %s, type: %s, source: %s", model.Name, model.Type, model.Source)
 
 	// Handle remote models (e.g., OpenAI, Azure)
@@ -314,6 +315,13 @@ func (s *modelService) ListModels(ctx context.Context) ([]*types.Model, error) {
 	if settings := s.workspaceDefaultSettings(ctx, tenantID); settings != nil {
 		settings.ApplyModelDefaults(models)
 	}
+	// Legacy rows may have been written with non-canonical casing. Normalize
+	// in the response only; the stored value stays untouched.
+	for _, model := range models {
+		if model != nil {
+			model.Type = types.NormalizeModelType(model.Type)
+		}
+	}
 
 	logger.Infof(ctx, "Retrieved %d models successfully", len(models))
 	return models, nil
@@ -337,6 +345,7 @@ func (s *modelService) workspaceDefaultSettings(ctx context.Context, tenantID ui
 
 // UpdateModel updates an existing model in the repository
 func (s *modelService) UpdateModel(ctx context.Context, model *types.Model) error {
+	model.Type = types.NormalizeModelType(model.Type)
 	logger.Info(ctx, "Start updating model")
 	logger.Infof(ctx, "Updating model ID: %s, name: %s", model.ID, model.Name)
 

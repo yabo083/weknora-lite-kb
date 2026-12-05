@@ -86,6 +86,8 @@ func (h *ModelHandler) CreateModel(c *gin.Context) {
 		return
 	}
 
+	req.Type = types.NormalizeModelType(req.Type)
+
 	logger.Infof(ctx, "Creating model, Tenant ID: %d, Model name: %s, Model type: %s",
 		tenantID, secutils.SanitizeForLog(req.Name), secutils.SanitizeForLog(string(req.Type)))
 
@@ -808,6 +810,7 @@ func (h *ModelHandler) UpdateModel(c *gin.Context) {
 	if effectiveType == "" {
 		effectiveType = model.Type
 	}
+	effectiveType = types.NormalizeModelType(effectiveType)
 	if err := validateCatalogParameters(effectiveName, effectiveType, &req.Parameters); err != nil {
 		_ = c.Error(errors.NewBadRequestError(err.Error()))
 		return

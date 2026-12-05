@@ -396,13 +396,44 @@ watch(
 const allModels = ref<ModelConfig[]>([])
 const copyingModelId = ref<string | null>(null)
 
-// 后端 type → 前端分组 type 的映射
+// 后端 type → 前端分组 type 的映射。后端历史数据可能带小写/下划线变体，
+// 所以既查原值也查小写值。
 const backendTypeToModelType: Record<string, ModelType> = {
   KnowledgeQA: 'chat',
   Embedding: 'embedding',
   Rerank: 'rerank',
   VLLM: 'vllm',
-  ASR: 'asr'
+  ASR: 'asr',
+  knowledgeqa: 'chat',
+  knowledge_qa: 'chat',
+  qa: 'chat',
+  chat: 'chat',
+  embedding: 'embedding',
+  rerank: 'rerank',
+  vllm: 'vllm',
+  vlm: 'vllm',
+  asr: 'asr'
+}
+
+// 大小写不敏感索引：先按原值精确命中，再按小写键兜底，
+// 保证历史数据里的 "embedding" / "Embedding" 都落到同一分组。
+const backendTypeLowerMap: Record<string, ModelType> = Object.fromEntries(
+  Object.entries(backendTypeToModelType).map(([key, value]) => [key.toLowerCase(), value]),
+)
+
+const warnedUnknownModelTypes = new Set<string>()
+
+function resolveBackendModelType(rawType: string | undefined): ModelType {
+  if (!rawType) return 'chat'
+  const mapped = backendTypeToModelType[rawType] ?? backendTypeLowerMap[rawType.toLowerCase()]
+  if (mapped) return mapped
+  // 只在确实无法识别时回退对话，并告警保留原始 type（见 convertToLegacyFormat
+  // 的 _backendType），避免把未来的新类型静默改写成 chat。
+  if (!warnedUnknownModelTypes.has(rawType)) {
+    warnedUnknownModelTypes.add(rawType)
+    console.warn(`[ModelSettings] unrecognized backend model type "${rawType}", falling back to chat`)
+  }
+  return 'chat'
 }
 
 // 将后端模型格式转换为旧的前端格式（附带 _modelType 便于渲染）
@@ -437,7 +468,9 @@ function convertToLegacyFormat(model: ModelConfig) {
     thinkingControl: model.parameters.extra_config?.thinking_control || '',
     spec: model.parameters.spec || null,
     capabilities: model.capabilities,
-    _modelType: backendTypeToModelType[model.type] || 'chat' as ModelType,
+    _modelType: resolveBackendModelType(model.type),
+    // 保留后端原值，未知类型时调试信息不会误以为已经是 chat。
+    _backendType: model.type,
     // Preserve the credential metadata map so the editor dialog can render
     // the "Configured" state without an extra round-trip.
     credentials: model.credentials,

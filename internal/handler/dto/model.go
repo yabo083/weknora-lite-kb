@@ -230,6 +230,9 @@ func NewModelResponse(ctx context.Context, m *types.Model) *ModelResponse {
 	if m == nil {
 		return nil
 	}
+	// Legacy rows may still carry a non-canonical casing; echo the canonical
+	// type so clients can match on the API constants.
+	modelType := types.NormalizeModelType(m.Type)
 	params := ModelParametersDTO{
 		BaseURL:             m.Parameters.BaseURL,
 		InterfaceType:       m.Parameters.InterfaceType,
@@ -312,11 +315,11 @@ func NewModelResponse(ctx context.Context, m *types.Model) *ModelResponse {
 		}
 	}
 	var caps *modelruntime.Capabilities
-	switch m.Type {
+	switch modelType {
 	case types.ModelTypeKnowledgeQA, types.ModelTypeVLLM, types.ModelTypeEmbedding, types.ModelTypeRerank:
 		if resolved, err := modelruntime.Resolve(modelruntime.Ref{
 			Provider: m.Parameters.Provider, Model: m.Name, BaseURL: m.Parameters.BaseURL,
-			ModelType: m.Type, Extra: m.Parameters.ExtraConfig, Override: m.Parameters.Spec,
+			ModelType: modelType, Extra: m.Parameters.ExtraConfig, Override: m.Parameters.Spec,
 		}); err == nil && m.Source == types.ModelSourceRemote {
 			c := resolved.Capabilities()
 			caps = &c
@@ -327,7 +330,7 @@ func NewModelResponse(ctx context.Context, m *types.Model) *ModelResponse {
 		TenantID:     m.TenantID,
 		Name:         m.Name,
 		DisplayName:  m.DisplayName,
-		Type:         m.Type,
+		Type:         modelType,
 		Source:       m.Source,
 		Description:  m.Description,
 		Parameters:   params,

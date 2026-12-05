@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -21,6 +22,26 @@ const (
 	ModelTypeVLLM        ModelType = "VLLM"        // VLLM model
 	ModelTypeASR         ModelType = "ASR"         // ASR (Automatic Speech Recognition) model
 )
+
+// NormalizeModelType canonicalizes a model type case-insensitively so that
+// clients sending "embedding" or "knowledge_qa" store the same value as the
+// API constants. Unknown types are returned unchanged.
+func NormalizeModelType(modelType ModelType) ModelType {
+	switch strings.ToLower(string(modelType)) {
+	case "embedding":
+		return ModelTypeEmbedding
+	case "knowledgeqa", "knowledge_qa", "qa", "chat":
+		return ModelTypeKnowledgeQA
+	case "vllm", "vlm":
+		return ModelTypeVLLM
+	case "rerank":
+		return ModelTypeRerank
+	case "asr":
+		return ModelTypeASR
+	default:
+		return modelType
+	}
+}
 
 // ModelStatus represents the status of the model
 type ModelStatus string
