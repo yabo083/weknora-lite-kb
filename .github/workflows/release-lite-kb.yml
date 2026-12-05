@@ -1,0 +1,168 @@
+name: Release WeKnora Lite KB
+
+# Builds the KB-only engine package natively for both Linux architectures,
+# embeds the pinned tessdata_best language packs, and publishes the tarballs
+# with one merged release.json that managed installers consume.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.9.1-kb.1)"
+        required: true
+  push:
+    tags:
+      - "v*-kb*"
+
+concurrency:
+  group: release-lite-kb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.26"
+  NODE_VERSION: "22"
+  PKG_NAME: weknora-lite-kb
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  build:
+    name: build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-amd64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The anydoc static archive is a Rust build artifact linked through cgo.
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The checksums are the build script's contract: it re-verifies them, so
+      # a changed upstream pack fails the build instead of shipping silently.
+      - name: Fetch tessdata_best language packs
+        run: |
+          set -euo pipefail
+          dest="${RUNNER_TEMP}/tessdata"
+          mkdir -p "${dest}"
+          for spec in \
+            "chi_sim:4fef2d1306c8e87616d4d3e4c6c67faf5d44be3342290cf8f2f0f6e3aa7e735b" \
+            "eng:8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba"; do
+            name="${spec%%:*}"
+            expected="${spec#*:}"
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/${name}.traineddata" \
+              -o "${dest}/${name}.traineddata"
+            actual="$(sha256sum "${dest}/${name}.traineddata" | awk '{print $1}')"
+            if [ "${actual}" != "${expected}" ]; then
+              echo "tessdata_best ${name} sha256 ${actual} != ${expected}" >&2
+              exit 1
+            fi
+          done
+          echo "TESSDATA_SOURCE_DIR=${dest}" >> "${GITHUB_ENV}"
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.tag }}" ]; then
+            version="${{ inputs.tag }}"
+          else
+            version="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "${version}" ]; then
+            echo "cannot resolve a release tag" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build KB package
+        env:
+          MIN_PLUGIN_VERSION: ${{ vars.MIN_PLUGIN_VERSION || '0.1.0' }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}" \
+          RELEASE_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.ver.outputs.version }}" \
+            ./scripts/build-weknora-lite-kb.sh
+
+      - name: Verify packaged layout
+        run: |
+          set -euo pipefail
+          pkg="dist/${PKG_NAME}"
+          test -x "${pkg}/weknora-lite"
+          test -f "${pkg}/web/index.html"
+          test -f "${pkg}/config/config.yaml"
+          test -f "${pkg}/tessdata/chi_sim.traineddata"
+          test -f "${pkg}/tessdata/eng.traineddata"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            dist/${{ env.PKG_NAME }}-${{ matrix.platform }}.tar.gz
+            dist/${{ env.PKG_NAME }}-${{ matrix.platform }}.tar.gz.sha256
+            dist/release-${{ matrix.platform }}.json
+          retention-days: 7
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Merge platform manifests
+        run: |
+          set -euo pipefail
+          python3 ./scripts/merge-release-json.py \
+            --artifacts dist \
+            --out dist/release.json \
+            dist/release-linux-amd64.json \
+            dist/release-linux-arm64.json
+          cat dist/release.json
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import json,sys; print(json.load(open("dist/release.json"))["version"])')"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.ver.outputs.version }}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            gh release upload "${tag}" dist/*.tar.gz dist/*.tar.gz.sha256 dist/release.json --clobber
+          else
+            gh release create "${tag}" \
+              --title "WeKnora Lite KB ${tag}" \
+              --generate-notes \
+              dist/*.tar.gz dist/*.tar.gz.sha256 dist/release.json
+          fi
