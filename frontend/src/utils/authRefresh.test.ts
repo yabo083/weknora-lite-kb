@@ -15,7 +15,7 @@ import {
 
 type Store = Record<string, string>
 
-function installBrowser(pathname = '/chat') {
+function installBrowser(pathname = '/chat', options: { search?: string } = {}) {
   const store: Store = {}
   Object.defineProperty(globalThis, 'localStorage', {
     value: {
@@ -30,13 +30,36 @@ function installBrowser(pathname = '/chat') {
     configurable: true,
     writable: true,
   })
-  const location = { pathname, href: `http://localhost${pathname}` }
+  const search = options.search ?? ''
+  const location = { pathname, search, href: `http://localhost${pathname}${search}` }
   Object.defineProperty(globalThis, 'window', {
     value: { location },
     configurable: true,
     writable: true,
   })
   return { store, location }
+}
+
+/** Stub the ChatLuna session bridge (`fetch`) and restore it afterwards. */
+function stubSessionBridge(body: unknown, status = 200) {
+  const calls: string[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (url: string) => {
+    calls.push(String(url))
+    const response = {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    }
+    // Minimal stand-in: the bridge only reads ok/status/json.
+    return response as unknown as Response
+  }) as typeof fetch
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = original
+    },
+  }
 }
 
 test.afterEach(() => {
@@ -112,6 +135,128 @@ test('a failed refresh clears the newly irrelevant session and redirects', async
   assert.equal(store.weknora_refresh_token, undefined)
   assert.equal(store.weknora_selected_tenant_id, undefined)
   assert.equal(location.href, '/login')
+})
+
+test('embed chatluna refresh failure swaps the stale session for a bridged JWT', async () => {
+  const { store, location } = installBrowser('/platform/knowledge-bases', { search: '?embed=chatluna' })
+  store.weknora_token = 'stale-access'
+  store.weknora_refresh_token = 'stale-refresh'
+  store.weknora_user = '{"id":"old-instance"}'
+  store.weknora_tenant = '{"id":"old-tenant"}'
+  const bridge = stubSessionBridge({
+    token: 'bridged-access',
+    refresh_token: 'bridged-refresh',
+    user: { id: 'u1' },
+  })
+  try {
+    const token = await refreshAccessTokenShared({
+      refresh: async () => ({ success: false, message: 'revoked' }),
+    })
+
+    assert.equal(token, 'bridged-access')
+    assert.deepEqual(bridge.calls, ['/_chatluna/session'])
+    assert.equal(store.weknora_token, 'bridged-access')
+    assert.equal(store.weknora_refresh_token, 'bridged-refresh')
+    // Stale identity from the previous engine instance must not survive.
+    assert.equal(store.weknora_user, undefined)
+    assert.equal(store.weknora_tenant, undefined)
+    // No hard jump to the login page: the iframe stays on its workspace route.
+    assert.equal(location.href, 'http://localhost/platform/knowledge-bases?embed=chatluna')
+  } finally {
+    bridge.restore()
+  }
+})
+
+test('an embed refresh stays put until the bridge fails repeatedly, then degrades', async () => {
+  const { store, location } = installBrowser('/platform/knowledge-bases', { search: '?embed=chatluna' })
+  store.weknora_token = 'stale-access'
+  store.weknora_refresh_token = 'stale-refresh'
+  const bridge = stubSessionBridge({ success: false }, 404)
+  try {
+    await assert.rejects(
+      () => refreshAccessTokenShared({ refresh: async () => ({ success: false, message: 'revoked' }) }),
+      /revoked/,
+    )
+    assert.equal(store.weknora_token, undefined)
+    assert.equal(location.href, 'http://localhost/platform/knowledge-bases?embed=chatluna')
+
+    await assert.rejects(() => refreshAccessTokenShared({
+      refresh: async () => ({ success: false, message: 'revoked' }),
+    }))
+    assert.deepEqual(bridge.calls, ['/_chatluna/session', '/_chatluna/session'])
+    assert.equal(location.href, '/login')
+  } finally {
+    bridge.restore()
+  }
+})
+
+test('a non-embed refresh failure never calls the chatluna bridge', async () => {
+  const { store, location } = installBrowser('/chat')
+  store.weknora_token = 'expired'
+  store.weknora_refresh_token = 'rt-dead'
+  const bridge = stubSessionBridge({ token: 'bridged-access' })
+  try {
+    await assert.rejects(
+      () => refreshAccessTokenShared({ refresh: async () => ({ success: false, message: 'revoked' }) }),
+      /revoked/,
+    )
+    assert.equal(bridge.calls.length, 0)
+    assert.equal(store.weknora_token, undefined)
+    assert.equal(location.href, '/login')
+  } finally {
+    bridge.restore()
+  }
+})
+
+test('a burst of embed 401s shares one bridge request', async () => {
+  const { store } = installBrowser('/platform/knowledge-bases', { search: '?embed=chatluna' })
+  store.weknora_token = 'stale-access'
+  store.weknora_refresh_token = 'stale-refresh'
+  const bridge = stubSessionBridge({ token: 'bridged-access', refresh_token: 'bridged-refresh' })
+  try {
+    const results = await Promise.allSettled([
+      refreshAccessTokenShared({ refresh: async () => ({ success: false, message: 'revoked' }) }),
+      refreshAccessTokenShared({ refresh: async () => ({ success: false, message: 'revoked' }) }),
+    ])
+    assert.deepEqual(results, [
+      { status: 'fulfilled', value: 'bridged-access' },
+      { status: 'fulfilled', value: 'bridged-access' },
+    ])
+    assert.equal(bridge.calls.length, 1)
+    assert.equal(store.weknora_token, 'bridged-access')
+  } finally {
+    bridge.restore()
+  }
+})
+
+test('a bridge result arriving after logout is discarded', async () => {
+  const { store } = installBrowser('/platform/knowledge-bases', { search: '?embed=chatluna' })
+  store.weknora_token = 'stale-access'
+  store.weknora_refresh_token = 'stale-refresh'
+  let announce!: () => void
+  const started = new Promise<void>((resolve) => { announce = resolve })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const original = globalThis.fetch
+  globalThis.fetch = (async () => {
+    announce()
+    await gate
+    const response = { ok: true, status: 200, json: async () => ({ token: 'late-access', user: { id: 'u1' } }) }
+    return response as unknown as Response
+  }) as typeof fetch
+  try {
+    const pending = refreshAccessTokenShared({
+      refresh: async () => ({ success: false, message: 'revoked' }),
+    })
+    await started
+    clearAuthStorage()
+    release()
+    await assert.rejects(() => pending, /revoked/)
+    assert.equal(store.weknora_token, undefined)
+    assert.equal(store.weknora_refresh_token, undefined)
+  } finally {
+    globalThis.fetch = original
+  }
 })
 
 async function settleRefreshes(promises: Promise<string>[]) {

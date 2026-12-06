@@ -10,8 +10,8 @@ import { MessagePlugin } from 'tdesign-vue-next'
 import i18n from '@/i18n'
 import { normalizeSettingsSection } from '@/config/settingsRoute'
 import { isToolboxSection, toolboxLocation } from '@/config/toolbox'
-import { get } from '@/utils/request'
 import { isChatlunaEmbed } from '@/utils/embedMode'
+import { rescueChatlunaLoginSession, tryChatlunaEmbedSession } from '@/utils/embedSession'
 
 /**
  * 知识库专用构建开关。模块级常量，Rollup 能在打包期把它判定为字面量，
@@ -314,17 +314,38 @@ async function hydrateSessionFromToken(authStore: ReturnType<typeof useAuthStore
 
   // /auth/me 的落库逻辑只在 auth store 里维护一份（user / tenant / memberships /
   // capabilities），这里只负责先把 token 放进 store。请求本身与启动、侧栏共用去重。
-  return authStore.refreshFromAuthMe()
+  const restored = await authStore.refreshFromAuthMe()
+  if (!restored && !localStorage.getItem('weknora_token')) {
+    // The cached token was rejected (typically left behind by another engine
+    // instance using a different jwt-secret) and the 401 path already cleared
+    // it. Drop the in-memory session too so it cannot resurrect the login gate,
+    // then return false so the guard falls through to the ChatLuna session
+    // bridge / auto-setup. Redirecting from in here is what used to deadlock.
+    authStore.logout()
+  }
+  return restored
+}
+
+/** Persist a login JSON handed over by the ChatLuna session bridge. */
+function persistChatlunaSession(
+  authStore: ReturnType<typeof useAuthStore>,
+  session: Record<string, unknown>,
+) {
+  persistLoginResponse(authStore, session)
+  authStore.setLiteMode(true)
 }
 
 let autoSetupAttempted = false
 let liteDeepLinkRestoreDone = false
-// 嵌入桥接每次页面加载只尝试一次，失败后不要反复打后端。
-let embedBridgeAttempted = false
 
 // 路由守卫：检查认证状态和系统初始化状态
 router.beforeEach(async (to, from, next) => {
   const authStore = useAuthStore()
+
+  // Persist the `?embed=chatluna` marker for this tab as early as possible.
+  // A hard navigation (login page, degraded reload) drops the query string, and
+  // the login self-rescue below can only run while the marker survives.
+  isChatlunaEmbed()
 
   // OIDC 回跳登录结果依赖 App.vue 在挂载后消费 URL hash。
   // 如果这里先按“未登录”拦截到 /login，会导致回调结果没有机会落盘。
@@ -375,6 +396,16 @@ router.beforeEach(async (to, from, next) => {
 
   // 如果访问的是登录页面或初始化页面，直接放行
   if (to.meta.requiresAuth === false || to.meta.requiresInit === false) {
+    // 嵌入态若因任何原因落到 /login（session 桥短暂失败、旧链接等），主动换一次
+    // 会话：成功后直接回知识库工作区。等待用户手动登录在这里是不可恢复的死锁。
+    const rescue = await rescueChatlunaLoginSession(
+      (session) => persistChatlunaSession(authStore, session),
+      { path: to.path, loggedIn: authStore.isLoggedIn, embed: isChatlunaEmbed() },
+    )
+    if (rescue === 'redirect-workspace') {
+      next({ path: '/platform/knowledge-bases', replace: true })
+      return
+    }
     // 如果已登录用户访问登录页面，重定向到知识库列表页面
     if (to.path === '/login' && authStore.isLoggedIn) {
       next(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
@@ -400,16 +431,13 @@ router.beforeEach(async (to, from, next) => {
       // ChatLuna 嵌入（?embed=chatluna）：未登录时先向同源桥接换取会话，
       // 让用户直接落在知识库里而不是登录页。桥接失败必须静默降级——
       // 不打日志、不弹提示，继续走下面的 auto-setup / 登录页流程。
-      // validateStatus 让 401 直接返回而不触发 refresh → /login 的跳转，
-      // 否则一次探测就会把尚未初始化的页面顶到登录页。
-      if (isChatlunaEmbed() && !embedBridgeAttempted) {
-        embedBridgeAttempted = true
-        const session = await get<Record<string, unknown>>('_chatluna/session', {
-          validateStatus: () => true,
-        }).catch(() => null)
-        if (session && typeof session.token === 'string' && session.token && session.user) {
-          persistLoginResponse(authStore, session)
-          authStore.setLiteMode(true)
+      // 桥接自己用 fetch 且不经过 axios 拦截器，401 不会反过来触发
+      // refresh → /login 的跳转。
+      if (isChatlunaEmbed()) {
+        const bridged = await tryChatlunaEmbedSession(
+          (session) => persistChatlunaSession(authStore, session),
+        )
+        if (bridged) {
           next(to.fullPath)
           return
         }

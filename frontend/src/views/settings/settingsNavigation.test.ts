@@ -26,6 +26,7 @@ function integrationMenu(visibleKeys: string[]): string[] {
     computed,
     navItems: { value: visibleKeys.map((key) => ({ key })) },
     t: (key: string) => key,
+    kbOnlyMode: () => false,
     integrationSectionKey,
     INTEGRATION_PREVIEW_ITEMS,
   }) as Array<{ key: string; items: Array<{ key: string }> }>

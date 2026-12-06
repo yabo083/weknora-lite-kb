@@ -7,6 +7,8 @@
  */
 
 import { getApiBaseUrl } from './api-base'
+import { isChatlunaEmbed } from './embedMode'
+import { persistChatlunaSessionTokens, requestChatlunaSession } from './chatlunaSession'
 
 const AUTH_STORAGE_KEYS = [
   'weknora_token',
@@ -28,6 +30,41 @@ type AuthSession = {
 
 let sessionGeneration = 0
 let activeRefresh: { session: AuthSession; promise: Promise<string> } | null = null
+
+/**
+ * ChatLuna embed: a rejected JWT is normally a stale session left by another
+ * instance, not a logged-out user. Clearing the cache and swapping the
+ * ChatLuna WebUI session for a fresh JWT recovers it; a hard jump to `/login`
+ * would lose `?embed=chatluna` and abort the `_chatluna/session` bridge.
+ * Only consecutive bridge failures may fall back to the login page.
+ */
+const EMBED_BRIDGE_MAX_FAILURES = 2
+let embedBridgeFailures = 0
+let activeEmbedBridge: Promise<string | null> | null = null
+
+async function runEmbedBridge(): Promise<string | null> {
+  const generation = sessionGeneration
+  const session = await requestChatlunaSession()
+  // An explicit logout (or a newer login) during the bridge must win: never
+  // resurrect credentials into a session the user already ended.
+  if (sessionGeneration !== generation) return null
+  if (!session || !persistChatlunaSessionTokens(session)) {
+    embedBridgeFailures += 1
+    return null
+  }
+  embedBridgeFailures = 0
+  return session.token
+}
+
+/** One bridge request at a time: a burst of 401s must not fan out (or exhaust the retry budget). */
+function recoverEmbedToken(): Promise<string | null> {
+  if (!activeEmbedBridge) {
+    activeEmbedBridge = runEmbedBridge().finally(() => {
+      activeEmbedBridge = null
+    })
+  }
+  return activeEmbedBridge
+}
 
 export class AuthSessionChangedError extends Error {
   constructor() {
@@ -96,8 +133,12 @@ export function isEmbedPage(): boolean {
   return window.location.pathname.startsWith(`${getApiBaseUrl()}/embed/`)
 }
 
-export function redirectToLogin() {
+export function redirectToLogin(options: { force?: boolean } = {}) {
   if (typeof window === 'undefined') return
+  // Embedded app: hop to the login page deadlocks (its route never retries the
+  // session bridge and the embed flag/query is lost on the hard navigation).
+  // Only the bounded de-escalation path may force it.
+  if (!options.force && isChatlunaEmbed()) return
   const loginPath = `${getApiBaseUrl()}/login`
   if (window.location.pathname === loginPath) return
   if (isEmbedPage()) return
@@ -186,6 +227,16 @@ export async function refreshAccessTokenShared(
         }
       }
       clearAuthStorage()
+      if (isChatlunaEmbed()) {
+        const bridgedToken = await recoverEmbedToken()
+        if (bridgedToken) return bridgedToken
+        // Stay on the page until the bridge has failed repeatedly: the route
+        // guard (and the `/login` rescue) can still recover the session.
+        if (embedBridgeFailures >= EMBED_BRIDGE_MAX_FAILURES) {
+          redirectToLogin({ force: true })
+        }
+        throw error
+      }
       redirectToLogin()
       throw error
     } finally {
@@ -240,4 +291,6 @@ export async function runStreamWithAuthRetry<T>(options: {
 /** Reset module locks between unit tests. */
 export function resetAuthRefreshStateForTests() {
   invalidateAuthRefresh()
+  embedBridgeFailures = 0
+  activeEmbedBridge = null
 }
