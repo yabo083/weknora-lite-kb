@@ -246,7 +246,12 @@ func validateEffectiveProcessOverrides(eff types.EffectiveProcessConfig, fileTyp
 
 	if hasImage {
 		if !eff.VLMConfig.IsEnabled() {
-			return werrors.NewImportPrerequisiteError("上传图片文件需要设置VLM模型")
+			// KB-only deployments can OCR a single image with the host tesseract
+			// toolchain even without a model-backed VLM. Keep the strict VLM
+			// contract for full deployments and for hosts where OCR is absent.
+			if !kbOnlyDeployment() || !docparser.LocalOCRImageAvailable() {
+				return werrors.NewImportPrerequisiteError("上传图片文件需要设置VLM模型")
+			}
 		}
 	}
 
