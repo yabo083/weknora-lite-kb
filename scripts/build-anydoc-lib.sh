@@ -75,6 +75,10 @@ configure_windows_gnu_toolchain() {
 
 if [ "$target" = "x86_64-pc-windows-gnu" ]; then
   configure_windows_gnu_toolchain
+  # The Windows staticlib does not need LLVM bitcode for cross-language LTO,
+  # and Go 1.26 rejects .llvm* sections in a cgo archive. Prevent rustc from
+  # emitting them in the first place; the strip step below remains a fallback.
+  export RUSTFLAGS="${RUSTFLAGS:-} -C embed-bitcode=no"
 fi
 
 # A missing rustup target only surfaces as a "can't find crate for `std`"
@@ -213,9 +217,15 @@ strip_llvm_lto_sections() {
   while IFS= read -r section; do
     [ -n "$section" ] || continue
     if ! "$objcopy_bin" --remove-section="$section" "$lib" 2>/dev/null; then
-      echo "warning: could not strip $section from $lib; the Go linker may reject it" >&2
+      echo "error: could not strip $section from $lib" >&2
+      exit 1
     fi
   done <<< "$sections"
+  remaining=$("$readelf_bin" -S "$lib" 2>/dev/null | grep -oE '\.llvm[a-zA-Z0-9_]+' | sort -u || true)
+  if [ -n "$remaining" ]; then
+    echo "error: LLVM LTO sections still present after strip: $remaining" >&2
+    exit 1
+  fi
 }
 
 dest="$crate_dir/lib/$lib_dir"
