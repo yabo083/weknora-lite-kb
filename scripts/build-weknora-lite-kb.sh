@@ -200,8 +200,18 @@ if [ "${os_family}" = "windows" ]; then
     cc_path="$(command -v "${CC:-gcc}" 2>/dev/null || true)"
     if [ -n "${cc_path}" ]; then
         cc_dir="$(cd "$(dirname "${cc_path}")" && pwd)"
-        include_dir="$(cd "${cc_dir}/.." && pwd)/include"
-        [ -f "${include_dir}/sqlite3.h" ] || die "MinGW include 目录缺少 sqlite3.h: ${include_dir}（安装 mingw-w64-x86_64-sqlite3）"
+        include_dir=""
+        # The runner may put a preinstalled C:\mingw64/bin ahead of MSYS2's
+        # toolchain; sqlite3.h then lives under the MSYS2 prefix, not the active
+        # GCC's sibling include/. Accept either, preferring the active GCC.
+        for candidate in "${cc_dir}/../include" /c/msys64/mingw64/include /c/msys64/ucrt64/include; do
+            candidate="$(cd "${candidate}" 2>/dev/null && pwd || true)"
+            if [ -n "${candidate}" ] && [ -f "${candidate}/sqlite3.h" ]; then
+                include_dir="${candidate}"
+                break
+            fi
+        done
+        [ -n "${include_dir}" ] || die "找不到 sqlite3.h（安装 mingw-w64-x86_64-sqlite3）"
         if command -v cygpath >/dev/null 2>&1; then
             include_dir="$(cygpath -m "${include_dir}")"
         fi
