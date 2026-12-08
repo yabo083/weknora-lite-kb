@@ -93,6 +93,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           msystem: MINGW64
+          location: C:\msys64
           path-type: inherit
           install: >-
             curl

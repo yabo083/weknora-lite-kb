@@ -204,7 +204,7 @@ if [ "${os_family}" = "windows" ]; then
         # The runner may put a preinstalled C:\mingw64/bin ahead of MSYS2's
         # toolchain; sqlite3.h then lives under the MSYS2 prefix, not the active
         # GCC's sibling include/. Accept either, preferring the active GCC.
-        for candidate in "${cc_dir}/../include" /c/msys64/mingw64/include /c/msys64/ucrt64/include; do
+        for candidate in "${cc_dir}/../include" /c/msys64/mingw64/include /c/msys64/ucrt64/include C:/msys64/mingw64/include C:/msys64/ucrt64/include; do
             candidate="$(cd "${candidate}" 2>/dev/null && pwd || true)"
             if [ -n "${candidate}" ] && [ -f "${candidate}/sqlite3.h" ]; then
                 include_dir="${candidate}"
