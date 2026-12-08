@@ -1,0 +1,133 @@
+name: Test Windows Lite KB
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit/tag to test"
+        required: false
+        default: master
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26"
+  NODE_VERSION: "22"
+  PKG_NAME: weknora-lite-kb
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  windows:
+    name: build win32-amd64
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      CGO_ENABLED: "1"
+      CC: x86_64-w64-mingw32-gcc
+      CGO_LDFLAGS: >-
+        -lws2_32 -lbcrypt -luserenv -lntdll -ladvapi32 -lole32 -loleaut32
+        -luuid -lshlwapi -lpsapi -ldbghelp -lshell32 -luser32 -lgdi32 -liphlpapi
+        -lsynchronization
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW64
+          location: C:\msys64
+          path-type: inherit
+          install: >-
+            curl
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+            mingw-w64-x86_64-sqlite3
+            mingw-w64-x86_64-pkgconf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-x86_64-pc-windows-gnu-${{ hashFiles('third_party/anydoc-go/Cargo.lock', 'third_party/anydoc-go/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-x86_64-pc-windows-gnu-
+
+      - name: Fetch tessdata_best language packs
+        run: |
+          set -euo pipefail
+          to_posix() {
+            if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s' "$1"; fi
+          }
+          dest="$(to_posix "${RUNNER_TEMP}")/tessdata"
+          mkdir -p "${dest}"
+          for spec in \
+            "chi_sim:4fef2d1306c8e87616d4d3e4c6c67faf5d44be3342290cf8f2f0f6e3aa7e735b" \
+            "eng:8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba"; do
+            name="${spec%%:*}"
+            expected="${spec#*:}"
+            curl -fsSL --retry 3 \
+              "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/${name}.traineddata" \
+              -o "${dest}/${name}.traineddata"
+            actual="$(sha256sum "${dest}/${name}.traineddata" | awk '{print $1}')"
+            [ "${actual}" = "${expected}" ] || { echo "tessdata ${name} mismatch" >&2; exit 1; }
+          done
+          printf 'TESSDATA_SOURCE_DIR=%s\n' "${dest}" >> "$(to_posix "${GITHUB_ENV}")"
+
+      - name: Build KB package
+        env:
+          MIN_PLUGIN_VERSION: "0.1.0"
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          set -euo pipefail
+          command -v gcc objcopy objdump ranlib go cargo
+          gcc --version | head -n1
+          go version
+          VERSION=test-win bash ./scripts/build-weknora-lite-kb.sh
+
+      - name: Verify packaged layout
+        run: |
+          set -euo pipefail
+          pkg="dist/${PKG_NAME}"
+          bin="${pkg}/weknora-lite.exe"
+          test -f "${bin}"
+          [ "$(head -c 2 "${bin}")" = "MZ" ]
+          test -f "${pkg}/web/index.html"
+          test -f "${pkg}/config/config.yaml"
+          test -f "${pkg}/tessdata/chi_sim.traineddata"
+          test -f "${pkg}/tessdata/eng.traineddata"
+          test -f "${pkg}/VERSION"
+          tar -tzf "dist/${PKG_NAME}-win32-amd64.tar.gz" > dist/package-toc
+          grep -qxF "${PKG_NAME}/weknora-lite.exe" dist/package-toc
+          echo "Windows package OK: $(stat -c %s "dist/${PKG_NAME}-win32-amd64.tar.gz") bytes"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-win32-amd64
+          path: |
+            dist/${{ env.PKG_NAME }}-win32-amd64.tar.gz
+            dist/${{ env.PKG_NAME }}-win32-amd64.tar.gz.sha256
+            dist/release-win32-amd64.json
+          retention-days: 3
