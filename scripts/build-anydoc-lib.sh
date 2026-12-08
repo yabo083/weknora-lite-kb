@@ -193,7 +193,20 @@ strip_llvm_lto_sections() {
   local readelf_bin objcopy_bin
   readelf_bin=$(command -v readelf || command -v x86_64-w64-mingw32-readelf || true)
   objcopy_bin=$(command -v objcopy || command -v x86_64-w64-mingw32-objcopy || true)
-  [ -n "$readelf_bin" ] && [ -n "$objcopy_bin" ] || return 0
+  # On the Windows runner the preinstalled C:\mingw64 precedes MSYS2 on PATH;
+  # its binutils may not be COFF-aware. Prefer the MSYS2 toolchain explicitly.
+  if [ -n "${MSYS2_ROOT:-}" ]; then
+    local msys_bin
+    msys_bin="$(cygpath -u "$MSYS2_ROOT" 2>/dev/null || printf '%s' "$MSYS2_ROOT")/mingw64/bin"
+    [ -x "$msys_bin/readelf" ] && readelf_bin="$msys_bin/readelf"
+    [ -x "$msys_bin/objcopy" ] && objcopy_bin="$msys_bin/objcopy"
+  fi
+  if [ -z "$readelf_bin" ] || [ -z "$objcopy_bin" ]; then
+    case "$target" in
+      *windows*) echo "error: Windows package needs MSYS2 readelf/objcopy to strip LLVM LTO sections" >&2; exit 1 ;;
+      *) return 0 ;;
+    esac
+  fi
   local sections section
   sections=$("$readelf_bin" -S "$lib" 2>/dev/null | grep -oE '\.llvm[a-zA-Z0-9_]+' | sort -u || true)
   [ -n "$sections" ] || return 0
