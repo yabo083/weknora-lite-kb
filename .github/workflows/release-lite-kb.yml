@@ -101,6 +101,18 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-sqlite3
 
+      # The runner's preinstalled C:\mingw64 can shadow MSYS2's GCC/binutils.
+      # Put the MSYS2 toolchain first so both cgo and the LTO-section strip use
+      # the same COFF-aware tools.
+      - name: Prefer MSYS2 MinGW toolchain
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(cygpath -u "${{ steps.msys2.outputs.msys2-location }}")"
+          test -x "${root}/mingw64/bin/gcc.exe"
+          printf '%s\n' "$(cygpath -w "${root}/mingw64/bin")" >> "$(cygpath -u "${GITHUB_PATH}")"
+
       # The anydoc static archive is a Rust build artifact linked through cgo.
       - uses: dtolnay/rust-toolchain@stable
         with:
