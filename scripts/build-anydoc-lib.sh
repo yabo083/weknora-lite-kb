@@ -75,10 +75,6 @@ configure_windows_gnu_toolchain() {
 
 if [ "$target" = "x86_64-pc-windows-gnu" ]; then
   configure_windows_gnu_toolchain
-  # The Windows staticlib does not need LLVM bitcode for cross-language LTO,
-  # and Go 1.26 rejects .llvm* sections in a cgo archive. Prevent rustc from
-  # emitting them in the first place; the strip step below remains a fallback.
-  export RUSTFLAGS="${RUSTFLAGS:-} -C embed-bitcode=no"
 fi
 
 # A missing rustup target only surfaces as a "can't find crate for `std`"
@@ -189,6 +185,40 @@ cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target 
 # and it reports one section per run. Strip every .llvm* section before cgo
 # consumes the archive, so the build does not depend on which rustc `stable`
 # resolves to that day.
+# Windows GNU archives contain PE/COFF objects; GNU readelf only understands
+# ELF and silently prints nothing for them. Use objdump (COFF-aware) to discover
+# bitcode sections and objcopy to remove them, then rebuild the archive index.
+strip_windows_coff_lto_sections() {
+  local lib="$1" objcopy_bin objdump_bin ranlib_bin tmp sections section
+  objcopy_bin=$(command -v x86_64-w64-mingw32-objcopy || command -v objcopy || true)
+  objdump_bin=$(command -v x86_64-w64-mingw32-objdump || command -v objdump || true)
+  ranlib_bin=$(command -v x86_64-w64-mingw32-ranlib || command -v ranlib || true)
+  if [ -z "$objcopy_bin" ] || [ -z "$objdump_bin" ] || [ -z "$ranlib_bin" ]; then
+    echo "error: Windows package needs COFF-aware objcopy/objdump/ranlib" >&2
+    exit 1
+  fi
+  sections=$("$objdump_bin" -h "$lib" 2>/dev/null | awk '$2 ~ /^[.]llvm|^[.]gnu[.]lto/ { print $2 }' | sort -u || true)
+  tmp="${lib}.stripped"
+  # Always try the two sections rustc emits for staticlibs; objcopy ignores
+  # absent section names. Discovery above catches any future .llvm* variants.
+  local args=(--remove-section=.llvmbc --remove-section=.llvmcmd)
+  while IFS= read -r section; do
+    [ -n "$section" ] || continue
+    case "$section" in
+      .llvmbc|.llvmcmd) ;;
+      *) args+=(--remove-section="$section") ;;
+    esac
+  done <<< "$sections"
+  "$objcopy_bin" "${args[@]}" "$lib" "$tmp" || { echo "error: objcopy failed to strip $lib" >&2; exit 1; }
+  mv -f "$tmp" "$lib"
+  "$ranlib_bin" "$lib"
+  if "$objdump_bin" -h "$lib" 2>/dev/null | awk '$2 ~ /^[.]llvm|^[.]gnu[.]lto/ { found=1 } END { exit found ? 0 : 1 }'; then
+    echo "error: LLVM/LTO sections remain in $lib" >&2
+    "$objdump_bin" -h "$lib" | awk '$2 ~ /^[.]llvm|^[.]gnu[.]lto/' | head -n 20 >&2
+    exit 1
+  fi
+}
+
 strip_llvm_lto_sections() {
   local lib="$1"
   # binutils names differ per toolchain: MSYS2 exposes both readelf/objcopy and
@@ -231,7 +261,10 @@ strip_llvm_lto_sections() {
 dest="$crate_dir/lib/$lib_dir"
 mkdir -p "$dest"
 cp "$crate_dir/target/$target/release/$lib_name" "$dest/$lib_name"
-strip_llvm_lto_sections "$dest/$lib_name"
+case "$target" in
+  *windows-gnu) strip_windows_coff_lto_sections "$dest/$lib_name" ;;
+  *) strip_llvm_lto_sections "$dest/$lib_name" ;;
+esac
 
 echo "Wrote $dest/$lib_name"
 echo "Build WeKnora with the archive: go build -tags anydoc ./cmd/server"
