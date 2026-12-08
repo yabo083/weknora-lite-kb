@@ -106,6 +106,17 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      # Rust dependency downloads are identical across retries; cache the
+      # registry separately from the build tree so a failed link does not
+      # re-download every crate.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ matrix.rust_target }}-${{ hashFiles('third_party/anydoc-go/Cargo.lock', 'third_party/anydoc-go/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ matrix.rust_target }}-
       # The checksums are the build script's contract: it re-verifies them, so
       # a changed upstream pack fails the build instead of shipping silently.
       - name: Fetch tessdata_best language packs
