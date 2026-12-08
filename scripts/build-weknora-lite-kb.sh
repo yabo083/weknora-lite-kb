@@ -158,6 +158,9 @@ else
     rm -rf "${web_dir}"
     cp -R "${frontend_dir}/dist" "${web_dir}"
     [ -f "${web_dir}/index.html" ] || die "前端构建完成但未生成 web/index.html"
+    if grep -q '/msys64/' "${web_dir}/index.html" || ! grep -q '"/kb-proxy/' "${web_dir}/index.html"; then
+        die "前端 base path 不是 /kb-proxy/：$(grep -o 'src="[^"]*"' "${web_dir}/index.html" | head -1)"
+    fi
 fi
 
 # ── Step 2: anydoc 静态库 ────────────────────────────────────────────────
