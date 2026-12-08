@@ -153,6 +153,7 @@ jobs:
       CGO_LDFLAGS: >-
         -lws2_32 -lbcrypt -luserenv -lntdll -ladvapi32 -lole32 -loleaut32
         -luuid -lshlwapi -lpsapi -ldbghelp -lshell32 -luser32 -lgdi32 -liphlpapi
+        -lsynchronization
       CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
     steps:
       - uses: actions/checkout@v6
