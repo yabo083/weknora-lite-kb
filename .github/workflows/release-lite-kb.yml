@@ -1,8 +1,12 @@
 name: Release WeKnora Lite KB
 
-# Builds the KB-only engine package natively for both Linux architectures,
-# embeds the pinned tessdata_best language packs, and publishes the tarballs
-# with one merged release.json that managed installers consume.
+# Builds the KB-only engine package natively for both Linux architectures and
+# for Windows, embeds the pinned tessdata_best language packs, and publishes the
+# tarballs with one merged release.json that managed installers consume.
+#
+# Windows is built on windows-latest, not cross-compiled: anydoc is a Rust
+# archive linked through cgo, so the host needs rustc for the gnu target plus
+# MinGW GCC. The win32-amd64 package carries weknora-lite.exe.
 on:
   workflow_dispatch:
     inputs:
@@ -30,15 +34,46 @@ jobs:
   build:
     name: build ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
             platform: linux-amd64
+            shell: bash
+            rust_target: x86_64-unknown-linux-gnu
+            exe: ""
+            cc: gcc
+            cgo_ldflags: ""
+            cargo_linker: ""
           - os: ubuntu-24.04-arm
             platform: linux-arm64
+            shell: bash
+            rust_target: aarch64-unknown-linux-gnu
+            exe: ""
+            cc: gcc
+            cgo_ldflags: ""
+            cargo_linker: ""
+          - os: windows-latest
+            platform: win32-amd64
+            # Everything the build needs (go, node, cargo) is a Windows binary;
+            # only MSYS2's shell and MinGW GCC come from the msys2 step.
+            shell: msys2 {0}
+            rust_target: x86_64-pc-windows-gnu
+            exe: .exe
+            cc: gcc
+            # Rust's std pulls Win32 imports that the GNU archive does not carry
+            # as link directives; cgo's C compiler has to supply them.
+            cgo_ldflags: >-
+              -lws2_32 -lbcrypt -luserenv -lntdll -ladvapi32 -lole32 -loleaut32
+              -luuid -lshlwapi -lpsapi -ldbghelp -lshell32 -luser32 -lgdi32 -liphlpapi
+            cargo_linker: gcc
+    env:
+      CGO_ENABLED: "1"
+      CC: ${{ matrix.cc }}
+      CGO_LDFLAGS: ${{ matrix.cgo_ldflags }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: ${{ matrix.cargo_linker }}
     steps:
       - uses: actions/checkout@v6
 
@@ -53,15 +88,41 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # MinGW GCC is what cgo links the Rust archive with; the msvc target
+      # would require MSVC's link.exe instead, which cgo does not drive.
+      # sqlite-vec's cgo sources include the plain "sqlite3.h" header — on Linux
+      # that comes from the distro's libsqlite3-dev, so MinGW needs its own.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: >-
+            curl
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-sqlite3
+
       # The anydoc static archive is a Rust build artifact linked through cgo.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       # The checksums are the build script's contract: it re-verifies them, so
       # a changed upstream pack fails the build instead of shipping silently.
       - name: Fetch tessdata_best language packs
+        shell: ${{ matrix.shell }}
         run: |
           set -euo pipefail
-          dest="${RUNNER_TEMP}/tessdata"
+          # MSYS2 hands child bash steps POSIX paths only, so convert both the
+          # destination and the runner's env file instead of assuming a form.
+          to_posix() {
+            if command -v cygpath >/dev/null 2>&1; then
+              cygpath -u "$1"
+            else
+              printf '%s' "$1"
+            fi
+          }
+          dest="$(to_posix "${RUNNER_TEMP}")/tessdata"
           mkdir -p "${dest}"
           for spec in \
             "chi_sim:4fef2d1306c8e87616d4d3e4c6c67faf5d44be3342290cf8f2f0f6e3aa7e735b" \
@@ -77,10 +138,11 @@ jobs:
               exit 1
             fi
           done
-          echo "TESSDATA_SOURCE_DIR=${dest}" >> "${GITHUB_ENV}"
+          printf 'TESSDATA_SOURCE_DIR=%s\n' "${dest}" >> "$(to_posix "${GITHUB_ENV}")"
 
       - name: Resolve version
         id: ver
+        shell: ${{ matrix.shell }}
         run: |
           set -euo pipefail
           if [ -n "${{ inputs.tag }}" ]; then
@@ -92,26 +154,44 @@ jobs:
             echo "cannot resolve a release tag" >&2
             exit 1
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          out="${GITHUB_OUTPUT}"
+          if command -v cygpath >/dev/null 2>&1; then
+            out="$(cygpath -u "${out}")"
+          fi
+          printf 'version=%s\n' "${version}" >> "${out}"
 
       - name: Build KB package
+        shell: ${{ matrix.shell }}
         env:
           MIN_PLUGIN_VERSION: ${{ vars.MIN_PLUGIN_VERSION || '0.1.0' }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}" \
           RELEASE_BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.ver.outputs.version }}" \
-            ./scripts/build-weknora-lite-kb.sh
+            bash ./scripts/build-weknora-lite-kb.sh
 
       - name: Verify packaged layout
+        shell: ${{ matrix.shell }}
         run: |
           set -euo pipefail
           pkg="dist/${PKG_NAME}"
-          test -x "${pkg}/weknora-lite"
+          bin="${pkg}/weknora-lite${{ matrix.exe }}"
+          test -f "${bin}"
+          if [ "${{ matrix.exe }}" = ".exe" ]; then
+            # A real Windows PE has an MZ header; a stray ELF copy would not.
+            [ "$(head -c 2 "${bin}")" = "MZ" ]
+          else
+            test -x "${bin}"
+          fi
           test -f "${pkg}/web/index.html"
           test -f "${pkg}/config/config.yaml"
           test -f "${pkg}/tessdata/chi_sim.traineddata"
           test -f "${pkg}/tessdata/eng.traineddata"
+          test -f "${pkg}/VERSION"
+          # Listing first keeps grep from closing the pipe early, which
+          # pipefail would turn into a tar SIGPIPE failure.
+          tar -tzf "dist/${PKG_NAME}-${{ matrix.platform }}.tar.gz" > dist/package-toc
+          grep -qxF "${PKG_NAME}/weknora-lite${{ matrix.exe }}" dist/package-toc
 
       - uses: actions/upload-artifact@v7
         with:
@@ -142,7 +222,8 @@ jobs:
             --artifacts dist \
             --out dist/release.json \
             dist/release-linux-amd64.json \
-            dist/release-linux-arm64.json
+            dist/release-linux-arm64.json \
+            dist/release-win32-amd64.json
           cat dist/release.json
 
       - name: Resolve version

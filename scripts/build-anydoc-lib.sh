@@ -8,6 +8,7 @@
 # Usage:
 #   scripts/build-anydoc-lib.sh              # host platform
 #   TARGET=aarch64-unknown-linux-musl scripts/build-anydoc-lib.sh
+#   TARGET=x86_64-pc-windows-gnu scripts/build-anydoc-lib.sh   # MSYS2/MinGW64
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -25,13 +26,14 @@ case "$target" in
   x86_64-apple-darwin) lib_dir=darwin_amd64 ;;
   aarch64-apple-darwin) lib_dir=darwin_arm64 ;;
   x86_64-pc-windows-msvc) lib_dir=windows_amd64 ;;
+  x86_64-pc-windows-gnu) lib_dir=windows_amd64 ;;
   x86_64-unknown-linux-gnu) lib_dir=linux_amd64_gnu ;;
   aarch64-unknown-linux-gnu) lib_dir=linux_arm64_gnu ;;
   x86_64-unknown-linux-musl) lib_dir=linux_amd64_musl ;;
   aarch64-unknown-linux-musl) lib_dir=linux_arm64_musl ;;
   *)
     echo "error: unsupported target '$target'." >&2
-    echo "Supported: {x86_64,aarch64}-{apple-darwin,unknown-linux-{gnu,musl}}, x86_64-pc-windows-msvc" >&2
+    echo "Supported: {x86_64,aarch64}-{apple-darwin,unknown-linux-{gnu,musl}}, x86_64-pc-windows-{msvc,gnu}" >&2
     exit 1
     ;;
 esac
@@ -40,6 +42,50 @@ case "$target" in
   *windows-msvc) lib_name=anydoc_go.lib ;;
   *) lib_name=libanydoc_go.a ;;
 esac
+
+# The Windows GNU target is what cgo can consume: rustc emits COFF objects and
+# Go links them with MinGW GCC, whereas the msvc archive needs MSVC's link.exe.
+# rustc looks for the triplet-prefixed driver, but MSYS2 users often only have
+# the plain `gcc` on PATH, so resolve whichever exists and hand the same driver
+# to cargo's target linker and to any C build scripts in the dependency tree.
+configure_windows_gnu_toolchain() {
+  local cc="${CC:-}"
+  if [ -z "$cc" ]; then
+    local candidate
+    for candidate in x86_64-w64-mingw32-gcc gcc; do
+      if command -v "$candidate" >/dev/null 2>&1; then
+        cc="$candidate"
+        break
+      fi
+    done
+  fi
+  if [ -z "$cc" ] || ! command -v "$cc" >/dev/null 2>&1; then
+    echo "error: target $target needs a MinGW GCC driver (MSYS2: pacman -S mingw-w64-x86_64-gcc)" >&2
+    exit 1
+  fi
+  export CC="$cc"
+  if [ -z "${CXX:-}" ]; then
+    local cxx="${cc%gcc}g++"
+    if command -v "$cxx" >/dev/null 2>&1; then
+      export CXX="$cxx"
+    fi
+  fi
+  export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$cc"
+}
+
+if [ "$target" = "x86_64-pc-windows-gnu" ]; then
+  configure_windows_gnu_toolchain
+fi
+
+# A missing rustup target only surfaces as a "can't find crate for `std`"
+# hundreds of log lines into cargo; name the one-line fix instead.
+if command -v rustup >/dev/null 2>&1; then
+  installed_targets="$(rustup target list --installed 2>/dev/null || true)"
+  if [ -n "$installed_targets" ] && ! printf '%s\n' "$installed_targets" | grep -qx "$target"; then
+    echo "error: rustup target $target is not installed. Run: rustup target add $target" >&2
+    exit 1
+  fi
+fi
 
 # The crate version to patch is read from Cargo.toml rather than repeated here,
 # so an upgrade is a one-line change to the `anydoc = "=X.Y.Z"` pin.
@@ -141,13 +187,19 @@ cargo build --release --locked --manifest-path "$crate_dir/Cargo.toml" --target 
 # resolves to that day.
 strip_llvm_lto_sections() {
   local lib="$1"
-  command -v readelf >/dev/null 2>&1 && command -v objcopy >/dev/null 2>&1 || return 0
+  # binutils names differ per toolchain: MSYS2 exposes both readelf/objcopy and
+  # the triplet-prefixed variants, and only the latter are guaranteed to be
+  # COFF-aware for a windows-gnu archive.
+  local readelf_bin objcopy_bin
+  readelf_bin=$(command -v readelf || command -v x86_64-w64-mingw32-readelf || true)
+  objcopy_bin=$(command -v objcopy || command -v x86_64-w64-mingw32-objcopy || true)
+  [ -n "$readelf_bin" ] && [ -n "$objcopy_bin" ] || return 0
   local sections section
-  sections=$(readelf -S "$lib" 2>/dev/null | grep -oE '\.llvm[a-zA-Z0-9_]+' | sort -u || true)
+  sections=$("$readelf_bin" -S "$lib" 2>/dev/null | grep -oE '\.llvm[a-zA-Z0-9_]+' | sort -u || true)
   [ -n "$sections" ] || return 0
   while IFS= read -r section; do
     [ -n "$section" ] || continue
-    if ! objcopy --remove-section="$section" "$lib" 2>/dev/null; then
+    if ! "$objcopy_bin" --remove-section="$section" "$lib" 2>/dev/null; then
       echo "warning: could not strip $section from $lib; the Go linker may reject it" >&2
     fi
   done <<< "$sections"

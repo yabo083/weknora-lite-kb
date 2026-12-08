@@ -9,14 +9,18 @@
 #   SKIP_ANYDOC=1 scripts/build-weknora-lite-kb.sh        # 要求 anydoc 静态库已存在
 #   VERSION=0.9.1-kb1 scripts/build-weknora-lite-kb.sh    # 覆盖写入二进制的版本号
 #
+# 平台：在原生机器上构建。Linux 产出 weknora-lite，Windows（Git Bash / MSYS2，
+# OS=Windows_NT 或 uname 报 MINGW*/MSYS*/CYGWIN*）产出 weknora-lite.exe 与
+# win32-amd64 清单键。Windows 构建需要 MinGW GCC（见 scripts/build-anydoc-lib.sh）。
+#
 # 环境变量:
 #   TESSDATA_SOURCE_DIR  tessdata_best 语言包目录，默认
 #                        /root/chatluna/data/chatluna-kb/tessdata
 #   MIN_PLUGIN_VERSION   安装器要求的最低插件版本，默认 0.1.0
 #   RELEASE_BASE_URL     清单中产物的下载前缀，默认本仓库 GitHub Release 地址
 #
-# 产物（<platform> = linux-amd64 | linux-arm64）:
-#   dist/weknora-lite
+# 产物（<platform> = linux-amd64 | linux-arm64 | win32-amd64）:
+#   dist/weknora-lite[.exe]
 #   dist/weknora-lite-kb-<platform>.tar.gz
 #   dist/weknora-lite-kb-<platform>.tar.gz.sha256
 #   dist/release-<platform>.json
@@ -31,27 +35,73 @@ requested_version="${VERSION:-}"
 pkg_name="weknora-lite-kb"
 out_dir="${ROOT_DIR}/dist"
 stage_dir="${out_dir}/${pkg_name}"
-binary="${out_dir}/weknora-lite"
 web_dir="${ROOT_DIR}/web"
 frontend_dir="${ROOT_DIR}/frontend"
 version_file="${ROOT_DIR}/VERSION"
 
-# 平台：发行包只支持 Linux，架构决定 anydoc 静态库路径与清单键。
-[ "$(uname -s)" = "Linux" ] || { printf 'error: 发行包只支持 Linux（当前 %s）\n' "$(uname -s)" >&2; exit 1; }
-case "$(uname -m)" in
-    x86_64|amd64) arch="amd64" ;;
-    aarch64|arm64) arch="arm64" ;;
-    *) printf 'error: 发行包只支持 linux-amd64/linux-arm64（当前 %s）\n' "$(uname -m)" >&2; exit 1 ;;
+log() { printf '>> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# ── 平台 ─────────────────────────────────────────────────────────────────
+# 每个平台都在自己的原生 runner 上构建，脚本不交叉编译。Windows 由 Git Bash /
+# MSYS2 的 uname（MINGW*/MSYS*/CYGWIN*）识别，只有未提供 uname 时才看 OS 变量。
+# 系统族 + 架构决定二进制名、anydoc 静态库路径与清单键。
+host_system="$(uname -s 2>/dev/null || printf '%s' "${OS:-unknown}")"
+case "${host_system}" in
+    Linux) os_family=linux ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) os_family=windows ;;
+    *) die "不支持的构建平台: ${host_system}（只支持 Linux 与 Windows/Git Bash）" ;;
 esac
-platform="linux-${arch}"
+
+host_machine="$(uname -m 2>/dev/null || printf '%s' "${PROCESSOR_ARCHITECTURE:-unknown}")"
+case "${os_family}:${host_machine}" in
+    linux:x86_64|linux:amd64) arch=amd64 ;;
+    linux:aarch64|linux:arm64) arch=arm64 ;;
+    windows:x86_64|windows:amd64|windows:AMD64) arch=amd64 ;;
+    *) die "不支持的架构: ${os_family}/${host_machine}（只支持 linux-amd64、linux-arm64、win32-amd64）" ;;
+esac
+
+case "${os_family}" in
+    linux)
+        platform="linux-${arch}"
+        anydoc_lib="${ROOT_DIR}/third_party/anydoc-go/lib/linux_${arch}_gnu/libanydoc_go.a"
+        anydoc_target=""
+        exe_suffix=""
+        ;;
+    windows)
+        # anydoc 目前只有 windows_amd64 归档；没有 arm64 静态库就不假装支持。
+        [ "${arch}" = "amd64" ] || die "Windows 发行包目前只支持 win32-amd64（当前 ${host_machine}）"
+        platform="win32-amd64"
+        anydoc_lib="${ROOT_DIR}/third_party/anydoc-go/lib/windows_amd64/libanydoc_go.a"
+        # 必须走 GNU 目标：cgo 用 MinGW GCC 链接；msvc 归档要 MSVC 的 link.exe。
+        anydoc_target="x86_64-pc-windows-gnu"
+        exe_suffix=".exe"
+        ;;
+esac
+
+bin_name="weknora-lite${exe_suffix}"
+binary="${out_dir}/${bin_name}"
 tarball="${out_dir}/${pkg_name}-${platform}.tar.gz"
-anydoc_lib="${ROOT_DIR}/third_party/anydoc-go/lib/linux_${arch}_gnu/libanydoc_go.a"
 
 tessdata_source="${TESSDATA_SOURCE_DIR:-/root/chatluna/data/chatluna-kb/tessdata}"
 min_plugin_version="${MIN_PLUGIN_VERSION:-0.1.0}"
 
-log() { printf '>> %s\n' "$*"; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# install(1) 在 MSYS2 里存在，但精简的 Git Bash 不一定带；cp + chmod 等价。
+install_exec() {
+    if command -v install >/dev/null 2>&1; then
+        install -m 0755 "$1" "$2"
+    else
+        cp "$1" "$2" && chmod 0755 "$2"
+    fi
+}
+
+install_data() {
+    if command -v install >/dev/null 2>&1; then
+        install -m 0644 "$1" "$2"
+    else
+        cp "$1" "$2" && chmod 0644 "$2"
+    fi
+}
 
 file_sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -71,7 +121,7 @@ install_tessdata_pack() {
     actual="$(file_sha256 "${source}")" || die "无法计算 sha256: ${source}"
     [ -n "${actual}" ] || die "无法计算 sha256: ${source}"
     [ "${actual}" = "${expected}" ] || die "tessdata_best 校验失败: ${source} sha256=${actual}，期望 ${expected}"
-    install -m 0644 "${source}" "${stage_dir}/tessdata/${name}.traineddata"
+    install_data "${source}" "${stage_dir}/tessdata/${name}.traineddata"
 }
 
 # 发行版本串：缺失时补一个默认值（不覆盖已有文件），保证包内 VERSION 与
@@ -115,8 +165,13 @@ if [ ! -f "${anydoc_lib}" ]; then
     if [ "${SKIP_ANYDOC:-0}" = "1" ]; then
         die "SKIP_ANYDOC=1 但 anydoc 静态库不存在: ${anydoc_lib}（请去掉 SKIP_ANYDOC 先构建）"
     fi
-    log "构建 anydoc 静态库"
-    "${ROOT_DIR}/scripts/build-anydoc-lib.sh"
+    if [ -n "${anydoc_target}" ]; then
+        log "构建 anydoc 静态库（target=${anydoc_target}）"
+        TARGET="${anydoc_target}" bash "${ROOT_DIR}/scripts/build-anydoc-lib.sh"
+    else
+        log "构建 anydoc 静态库"
+        bash "${ROOT_DIR}/scripts/build-anydoc-lib.sh"
+    fi
 fi
 [ -f "${anydoc_lib}" ] || die "anydoc 静态库仍不存在: ${anydoc_lib}"
 
@@ -124,14 +179,23 @@ fi
 # get_version.sh 的 ldflags 会用 $EDITION 注入 handler.Edition，因此这里先
 # 导出 lite，避免重复追加同一个 -X。
 export EDITION=lite
+
+# Windows 上 cgo 必须有 MinGW GCC。CC 未设置时用 PATH 里的 gcc；缺失就立即
+# 报清楚，而不是让 go build 在链接 Rust 归档时才抛出难懂的错误。
+if [ "${os_family}" = "windows" ]; then
+    cc_bin="${CC:-gcc}"
+    command -v "${cc_bin}" >/dev/null 2>&1 \
+        || die "未找到 C 编译器 ${cc_bin}（Windows 构建需要 MinGW GCC，例如 MSYS2 的 mingw-w64-x86_64-gcc）"
+    export CC="${cc_bin}"
+fi
 export CGO_ENABLED=1
 export CGO_CFLAGS="-Wno-deprecated-declarations"
 # 系统 go 可能较旧；anydoc 的 cgo 链接要求 Go 1.26。
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.0}"
 
-eval "$(./scripts/get_version.sh env)"
+eval "$(bash ./scripts/get_version.sh env)"
 build_version="${requested_version:-${VERSION}}"
-ldflags="-w -s $(./scripts/get_version.sh ldflags)"
+ldflags="-w -s $(bash ./scripts/get_version.sh ldflags)"
 
 # 兜底校验：若上游 get_version.sh 不再注入 Edition，则补上。
 if [[ "${ldflags}" != *"handler.Edition=lite"* ]]; then
@@ -157,7 +221,7 @@ go build -tags "sqlite_fts5,anydoc,kb_only" -ldflags="${ldflags}" -o "${binary}"
 log "组装发行目录 ${stage_dir}"
 rm -rf "${stage_dir}"
 mkdir -p "${stage_dir}/web" "${stage_dir}/config" "${stage_dir}/migrations/sqlite" "${stage_dir}/tessdata"
-install -m 0755 "${binary}" "${stage_dir}/weknora-lite"
+install_exec "${binary}" "${stage_dir}/${bin_name}"
 cp -R "${web_dir}/." "${stage_dir}/web/"
 cp -R "${ROOT_DIR}/config/." "${stage_dir}/config/"
 cp -R "${ROOT_DIR}/migrations/sqlite/." "${stage_dir}/migrations/sqlite/"
@@ -214,8 +278,8 @@ printf '%s\n' "${manifest}" > "${out_dir}/release-${platform}.json"
 printf '%s\n' "${manifest}" > "${out_dir}/release.json"
 
 echo ""
-echo "=== Done ==="
-echo "  binary : dist/weknora-lite"
+echo "=== Done (${platform}) ==="
+echo "  binary : dist/${bin_name}"
 echo "  package: dist/${release_asset} (${size_human}, ${size_bytes} bytes)"
 echo "  sha256 : dist/${release_asset}.sha256"
 echo "  manifest: dist/release-${platform}.json (also dist/release.json)"
