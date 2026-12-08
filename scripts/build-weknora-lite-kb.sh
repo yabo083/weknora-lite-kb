@@ -189,7 +189,26 @@ if [ "${os_family}" = "windows" ]; then
     export CC="${cc_bin}"
 fi
 export CGO_ENABLED=1
-export CGO_CFLAGS="-Wno-deprecated-declarations"
+# Windows' MinGW GCC does not always put its own prefix/include on the cgo
+# compile line; sqlite-vec includes plain "sqlite3.h". Derive the include dir
+# from the resolved CC so an MSYS2/standalone MinGW install both work.
+cgo_cflags="-Wno-deprecated-declarations"
+if [ -n "${CGO_CFLAGS:-}" ]; then
+    cgo_cflags="${cgo_cflags} ${CGO_CFLAGS}"
+fi
+if [ "${os_family}" = "windows" ]; then
+    cc_path="$(command -v "${CC:-gcc}" 2>/dev/null || true)"
+    if [ -n "${cc_path}" ]; then
+        cc_dir="$(cd "$(dirname "${cc_path}")" && pwd)"
+        include_dir="$(cd "${cc_dir}/.." && pwd)/include"
+        [ -f "${include_dir}/sqlite3.h" ] || die "MinGW include 目录缺少 sqlite3.h: ${include_dir}（安装 mingw-w64-x86_64-sqlite3）"
+        if command -v cygpath >/dev/null 2>&1; then
+            include_dir="$(cygpath -m "${include_dir}")"
+        fi
+        cgo_cflags="${cgo_cflags} -I${include_dir}"
+    fi
+fi
+export CGO_CFLAGS="${cgo_cflags}"
 # 系统 go 可能较旧；anydoc 的 cgo 链接要求 Go 1.26。
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.0}"
 
